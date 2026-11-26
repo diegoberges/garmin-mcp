@@ -1,0 +1,37 @@
+[project]
+name = "garmin-mcp"
+version = "0.1.0"
+description = "MCP server for Garmin Connect using the official Personal API"
+authors = [
+    { name = "Diego Berges" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=50.0.2",
+    "fastmcp>=4.2.5",
+    "httpx>=0.28.1",
+    "py-key-value-aio[redis]>=0.5.0",
+    "redis>=8.2.0",
+]
+
+[project.scripts]
+garmin-mcp = "garmin_mcp:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.vercel]
+entrypoint = "garmin_mcp.asgi:app"
