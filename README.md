@@ -108,6 +108,7 @@ con las mismas variables. Allí Redis es opcional, pero sin él las sesiones se 
 
 Las fechas aceptan `YYYY-MM-DD`, `today`/`hoy`, `yesterday`/`ayer` o `-N` (hace N días).
 Por defecto se consultan los últimos 7 días.
+«Hoy» se calcula en `Europe/Madrid`; para otra zona, define `TIMEZONE` (p. ej. `America/New_York`).
 Los rangos largos se dividen automáticamente en varias peticiones. Las series largas se reducen salvo que pidas `raw=true`.
 
 Ejemplos: *«¿Cómo dormí esta semana y cómo va mi HRV?»*, *«Resume mis últimas 5 carreras»*,

@@ -8,7 +8,7 @@ from garmin_mcp.shaping import compact, merge_chunks
 
 
 def test_parse_relative_dates():
-    today = date.today()
+    today = dates.today()
     assert dates.parse_date("today") == today
     assert dates.parse_date("ayer") == today - timedelta(days=1)
     assert dates.parse_date("-3") == today - timedelta(days=3)

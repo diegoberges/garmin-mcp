@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
+from .config import user_timezone
 from .garmin import GarminError
 
 MAX_TOTAL_RANGE_DAYS = 366
@@ -18,7 +19,7 @@ _RELATIVE = {
 
 
 def today() -> date:
-    return date.today()
+    return datetime.now(user_timezone()).date()
 
 
 def parse_date(value: str | None, *, default: date | None = None) -> date:

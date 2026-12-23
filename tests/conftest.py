@@ -29,6 +29,7 @@ def _isolate_env(monkeypatch):
         "REDIS_URL",
         "KV_URL",
         "VERCEL",
+        "TIMEZONE",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GARMIN_PERSONAL_API_KEY", "test-key")

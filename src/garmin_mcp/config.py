@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from zoneinfo import ZoneInfo
 
+DEFAULT_TIMEZONE = "Europe/Madrid"
 MIN_OWNER_PASSWORD = 12
 MIN_SIGNING_KEY = 32
 DEFAULT_REDIRECT_HOSTS = ("claude.ai", "claude.com", "chatgpt.com", "localhost", "127.0.0.1")
@@ -17,6 +19,15 @@ class ConfigError(RuntimeError):
 def _env(name: str) -> str | None:
     value = os.environ.get(name, "").strip()
     return value or None
+
+
+def user_timezone() -> ZoneInfo:
+    """Zone that defines "today"; the host clock is not usable (Vercel runs in UTC)."""
+    name = _env("TIMEZONE") or DEFAULT_TIMEZONE
+    try:
+        return ZoneInfo(name)
+    except (OSError, ValueError, KeyError) as exc:
+        raise ConfigError(f"TIMEZONE is not a valid IANA time zone: {name!r}") from exc
 
 
 @dataclass(frozen=True)
@@ -44,6 +55,7 @@ def load_settings(*, require_auth_config: bool = False) -> Settings:
     ``require_auth_config`` is used by the HTTP entrypoints: a publicly reachable
     server must never run without the login in front of the Garmin data.
     """
+    user_timezone()  # fail at startup if TIMEZONE is invalid
     hosts = tuple(
         h.strip().lower() for h in (_env("ALLOWED_REDIRECT_HOSTS") or "").split(",") if h.strip()
     )
