@@ -5,6 +5,10 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+MIN_OWNER_PASSWORD = 12
+MIN_SIGNING_KEY = 32
+DEFAULT_REDIRECT_HOSTS = ("claude.ai", "claude.com", "localhost", "127.0.0.1")
+
 
 class ConfigError(RuntimeError):
     """Raised when required configuration is missing or invalid."""
@@ -17,16 +21,17 @@ def _env(name: str) -> str | None:
 
 @dataclass(frozen=True)
 class Settings:
-    garmin_api_key: str = field(repr=False)
+    # Optional in remote mode: the key can be entered on the login page instead.
+    garmin_api_key: str | None = field(default=None, repr=False)
     # Public URL of the deployment (e.g. https://garmin-mcp.vercel.app). When set,
-    # the MCP endpoint is protected with GitHub OAuth.
+    # the MCP endpoint is protected by the built-in owner login.
     public_base_url: str | None = None
-    github_client_id: str | None = None
-    github_client_secret: str | None = field(default=None, repr=False)
-    allowed_github_users: frozenset[str] = frozenset()
-    # Secret used to sign FastMCP-issued tokens and encrypt OAuth state at rest.
+    owner_password: str | None = field(default=None, repr=False)
+    # Secret used to encrypt everything stored in Redis.
     jwt_signing_key: str | None = field(default=None, repr=False)
     redis_url: str | None = field(default=None, repr=False)
+    # Hosts an OAuth client may redirect back to (stops a fake client from receiving the login code).
+    allowed_redirect_hosts: tuple[str, ...] = DEFAULT_REDIRECT_HOSTS
 
     @property
     def remote_auth_enabled(self) -> bool:
@@ -37,51 +42,51 @@ def load_settings(*, require_auth_config: bool = False) -> Settings:
     """Build settings from the environment.
 
     ``require_auth_config`` is used by the HTTP entrypoints: a publicly reachable
-    server must never run without OAuth in front of the Garmin data.
+    server must never run without the login in front of the Garmin data.
     """
-    api_key = _env("GARMIN_PERSONAL_API_KEY")
-    if api_key is None:
-        raise ConfigError(
-            "GARMIN_PERSONAL_API_KEY is not set. Create a key at "
-            "https://connect.garmin.com/app/settings/personalApiToken"
-        )
-
-    allowed = frozenset(
-        u.strip().lower()
-        for u in (_env("ALLOWED_GITHUB_USERS") or "").split(",")
-        if u.strip()
+    hosts = tuple(
+        h.strip().lower() for h in (_env("ALLOWED_REDIRECT_HOSTS") or "").split(",") if h.strip()
     )
     settings = Settings(
-        garmin_api_key=api_key,
+        garmin_api_key=_env("GARMIN_PERSONAL_API_KEY"),
         public_base_url=(_env("BASE_URL") or "").rstrip("/") or None,
-        github_client_id=_env("GITHUB_CLIENT_ID"),
-        github_client_secret=_env("GITHUB_CLIENT_SECRET"),
-        allowed_github_users=allowed,
+        owner_password=_env("OWNER_PASSWORD"),
         jwt_signing_key=_env("JWT_SIGNING_KEY"),
         redis_url=_env("REDIS_URL") or _env("KV_URL"),
+        allowed_redirect_hosts=hosts or DEFAULT_REDIRECT_HOSTS,
     )
 
-    if require_auth_config or settings.remote_auth_enabled:
-        missing = [
-            name
-            for name, value in (
-                ("BASE_URL", settings.public_base_url),
-                ("GITHUB_CLIENT_ID", settings.github_client_id),
-                ("GITHUB_CLIENT_SECRET", settings.github_client_secret),
-                ("JWT_SIGNING_KEY", settings.jwt_signing_key),
-                ("ALLOWED_GITHUB_USERS", settings.allowed_github_users or None),
-            )
-            if not value
-        ]
-        if missing:
+    remote = require_auth_config or settings.remote_auth_enabled
+    if not remote:
+        if settings.garmin_api_key is None:
             raise ConfigError(
-                "Remote (HTTP) mode requires these environment variables: " + ", ".join(missing)
+                "GARMIN_PERSONAL_API_KEY is not set. Create a key at "
+                "https://connect.garmin.com/app/settings/personalApiToken"
             )
-        if len(settings.jwt_signing_key or "") < 32:
-            raise ConfigError("JWT_SIGNING_KEY must be at least 32 characters (use `openssl rand -hex 32`).")
-        if _env("VERCEL") and not settings.redis_url:
-            raise ConfigError(
-                "On Vercel, REDIS_URL (or KV_URL) is required: serverless instances share "
-                "no memory or disk, so OAuth state must live in Redis."
-            )
+        return settings
+
+    missing = [
+        name
+        for name, value in (
+            ("BASE_URL", settings.public_base_url),
+            ("OWNER_PASSWORD", settings.owner_password),
+            ("JWT_SIGNING_KEY", settings.jwt_signing_key),
+        )
+        if not value
+    ]
+    if missing:
+        raise ConfigError("Remote (HTTP) mode requires these environment variables: " + ", ".join(missing))
+    if len(settings.owner_password or "") < MIN_OWNER_PASSWORD:
+        raise ConfigError(f"OWNER_PASSWORD must be at least {MIN_OWNER_PASSWORD} characters.")
+    if len(settings.jwt_signing_key or "") < MIN_SIGNING_KEY:
+        raise ConfigError(
+            f"JWT_SIGNING_KEY must be at least {MIN_SIGNING_KEY} characters (use `openssl rand -hex 32`)."
+        )
+    if not (settings.public_base_url or "").startswith(("https://", "http://localhost", "http://127.0.0.1")):
+        raise ConfigError("BASE_URL must use https:// (http is only allowed for localhost).")
+    if _env("VERCEL") and not settings.redis_url:
+        raise ConfigError(
+            "On Vercel, REDIS_URL (or KV_URL) is required: serverless instances share "
+            "no memory or disk, so login sessions and the Garmin key must live in Redis."
+        )
     return settings

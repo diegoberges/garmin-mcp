@@ -18,7 +18,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--no-auth",
         action="store_true",
-        help="HTTP without OAuth (only for local testing on 127.0.0.1)",
+        help="HTTP without login (only for local testing on 127.0.0.1)",
     )
     args = parser.parse_args(argv)
 

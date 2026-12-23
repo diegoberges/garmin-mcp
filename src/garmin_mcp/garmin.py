@@ -7,8 +7,9 @@ The API has two operations we need:
 
 Secret handling:
 - The API key is only ever sent to ``BASE_URL`` (hard-coded, HTTPS, redirects off).
-- The access token lives in memory and, when Redis is configured, encrypted in
-  Redis so serverless instances share it instead of re-exchanging the key.
+- The access token lives in memory and, when Redis is configured, in the
+  encrypted store so serverless instances share it instead of re-exchanging the key.
+- A cached token remembers which key issued it; after a key change it is ignored.
 - Neither value is logged or returned by any tool.
 """
 
@@ -25,7 +26,9 @@ from typing import Any, Protocol
 import httpx
 from fastmcp.exceptions import ToolError
 
-from .secretbox import SecretBox
+from key_value.aio.protocols import AsyncKeyValue
+
+from .store import GarminKeySource, fingerprint
 
 _LOGGER = logging.getLogger(__name__)
 # httpx logs every request URL at INFO; keep it quiet so nothing request-related leaks into logs.
@@ -46,6 +49,7 @@ class GarminError(ToolError):
 class AccessToken:
     value: str = field(repr=False)
     expires_at: float
+    key_fp: str = ""
 
     def fresh(self, now: float) -> bool:
         return self.expires_at - now > REFRESH_WINDOW_SECONDS
@@ -71,41 +75,44 @@ class MemoryTokenCache:
         self._token = None
 
 
-class RedisTokenCache:
-    """Encrypted shared cache. The Redis key name is an HMAC of the API key, so a
-    rotated key never reuses an old token and the name reveals nothing."""
+class StoreTokenCache:
+    """Shared cache in the (encrypted) key-value store; failures count as a miss."""
 
-    def __init__(self, redis_client: Any, box: SecretBox, api_key: str) -> None:
-        self._redis = redis_client
-        self._box = box
-        self._key = f"garmin-mcp:access-token:{box.fingerprint(api_key)}"
+    COLLECTION = "garmin-access-token"
+
+    def __init__(self, store: AsyncKeyValue) -> None:
+        self._store = store
 
     async def load(self) -> AccessToken | None:
         try:
-            raw = await self._redis.get(self._key)
-        except Exception as exc:  # Redis down: fall back to exchanging the key
+            data = await self._store.get("current", collection=self.COLLECTION)
+        except Exception as exc:
             _LOGGER.warning("Token cache read failed: %s", type(exc).__name__)
             return None
-        if not raw:
-            return None
-        data = self._box.decrypt_json(raw)
         if not data:
             return None
-        return AccessToken(value=data["value"], expires_at=float(data["expires_at"]))
+        try:
+            return AccessToken(value=data["value"], expires_at=float(data["expires_at"]), key_fp=data["key_fp"])
+        except (KeyError, TypeError, ValueError):
+            return None
 
     async def save(self, token: AccessToken) -> None:
-        ttl = int(token.expires_at - time.time())
+        ttl = token.expires_at - time.time()
         if ttl <= 0:
             return
-        blob = self._box.encrypt_json({"value": token.value, "expires_at": token.expires_at})
         try:
-            await self._redis.set(self._key, blob, ex=ttl)
+            await self._store.put(
+                "current",
+                {"value": token.value, "expires_at": token.expires_at, "key_fp": token.key_fp},
+                collection=self.COLLECTION,
+                ttl=ttl,
+            )
         except Exception as exc:
             _LOGGER.warning("Token cache write failed: %s", type(exc).__name__)
 
     async def clear(self) -> None:
         try:
-            await self._redis.delete(self._key)
+            await self._store.delete("current", collection=self.COLLECTION)
         except Exception as exc:
             _LOGGER.warning("Token cache delete failed: %s", type(exc).__name__)
 
@@ -142,13 +149,13 @@ def jwt_expiry(token: str, now: float) -> float:
 class GarminService:
     def __init__(
         self,
-        api_key: str,
+        key_source: GarminKeySource | str,
         *,
         cache: TokenCache | None = None,
         http: httpx.AsyncClient | None = None,
         clock: Any = time.time,
     ) -> None:
-        self._api_key = api_key
+        self._keys = key_source if isinstance(key_source, GarminKeySource) else GarminKeySource(None, key_source)
         self._cache = cache or MemoryTokenCache()
         self._http = http
         self._clock = clock
@@ -166,18 +173,26 @@ class GarminService:
 
     async def _token(self, *, force_refresh: bool = False) -> str:
         async with self._lock:
+            api_key = await self._keys.get()
+            if not api_key:
+                raise GarminError(
+                    "No Garmin Personal API key is configured. Reconnect the connector in Claude and "
+                    "enter the key on the login page (or set GARMIN_PERSONAL_API_KEY)."
+                )
+            key_fp = fingerprint(api_key)
             if not force_refresh:
                 cached = await self._cache.load()
-                if cached and cached.fresh(self._clock()):
+                if cached and cached.key_fp == key_fp and cached.fresh(self._clock()):
                     return cached.value
-            token = await self._exchange_key()
+            token = await self.exchange_key(api_key)
             await self._cache.save(token)
             return token.value
 
-    async def _exchange_key(self) -> AccessToken:
+    async def exchange_key(self, api_key: str) -> AccessToken:
+        """Exchange a key for an access token. Also used to validate a key before storing it."""
         try:
             resp = await self._client().post(
-                TOKEN_PATH, headers={"Authorization": f"ApiKey {self._api_key}", "Accept": "*/*"}
+                TOKEN_PATH, headers={"Authorization": f"ApiKey {api_key}", "Accept": "*/*"}
             )
         except httpx.HTTPError as exc:
             raise GarminError(f"Could not reach Garmin to obtain a token ({type(exc).__name__}).") from exc
@@ -195,7 +210,7 @@ class GarminService:
         if value.count(".") != 2:
             raise GarminError("Garmin's token endpoint returned an unexpected response.")
         _LOGGER.info("Obtained a new Garmin access token")
-        return AccessToken(value=value, expires_at=jwt_expiry(value, self._clock()))
+        return AccessToken(value=value, expires_at=jwt_expiry(value, self._clock()), key_fp=fingerprint(api_key))
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         if not path.startswith("/") or path.startswith(TOKEN_PATH):

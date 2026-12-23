@@ -23,9 +23,8 @@ def fake_jwt(exp: float | None = None) -> str:
 def _isolate_env(monkeypatch):
     for name in (
         "BASE_URL",
-        "GITHUB_CLIENT_ID",
-        "GITHUB_CLIENT_SECRET",
-        "ALLOWED_GITHUB_USERS",
+        "OWNER_PASSWORD",
+        "ALLOWED_REDIRECT_HOSTS",
         "JWT_SIGNING_KEY",
         "REDIS_URL",
         "KV_URL",

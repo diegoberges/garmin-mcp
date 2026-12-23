@@ -48,39 +48,41 @@ En local, el access token solo vive en memoria: no se escribe a disco y se pide 
 
 Para inspeccionar el servidor: `npx @modelcontextprotocol/inspector uv run garmin-mcp`.
 
-## 3. Despliegue remoto (claude.ai web y móvil)
+## 3. Despliegue remoto (claude.ai web, escritorio y móvil)
 
-claude.ai necesita una URL pública. El endpoint `/mcp` está protegido con **OAuth de GitHub**
-y un **allowlist** de usuarios: aunque cualquiera puede hacer login con GitHub, solo los logins de
-`ALLOWED_GITHUB_USERS` pueden leer tus datos.
+claude.ai necesita una URL pública. El endpoint `/mcp` está protegido por un **login propio del servidor**:
+al conectar el conector, Claude abre una página donde pones tu **contraseña de dueño** y, la primera vez,
+tu **key de Garmin**. No hace falta cuenta de GitHub ni de ningún otro proveedor.
 
-1. **GitHub OAuth App** (GitHub → Settings → Developer settings → OAuth Apps → New):
-   - Homepage URL: `https://<tu-proyecto>.vercel.app`
-   - Authorization callback URL: `https://<tu-proyecto>.vercel.app/auth/callback`
-2. **Proyecto en Vercel** a partir de este repo. Vercel lo detecta como Python por `pyproject.toml`, y el entrypoint
+1. **Proyecto en Vercel** a partir de este repo. Vercel lo detecta como Python por `pyproject.toml`, y el entrypoint
    está declarado en `[tool.vercel] entrypoint = "garmin_mcp.asgi:app"`.
-3. **Redis**: añade la integración *Upstash for Redis* desde el Marketplace de Vercel. Define `REDIS_URL` (o `KV_URL`).
-   Ahí se guarda el estado OAuth (cifrado) y el token de Garmin compartido entre instancias.
-4. **Variables de entorno** (ver `.env.example`). Créalas como **Sensitive** y **solo en Production**, para que
-   los despliegues *Preview* de otras ramas no reciban la key. Por ejemplo:
-   `vercel env add GARMIN_PERSONAL_API_KEY --environment production --sensitive`
+2. **Redis**: añade la integración *Upstash for Redis* desde el Marketplace de Vercel. Define `REDIS_URL` (o `KV_URL`).
+3. **Variables de entorno** (ver `.env.example`). Créalas como **Sensitive** y **solo en Production**, para que
+   los despliegues *Preview* de otras ramas no las reciban:
+
+   ```bash
+   vercel env add OWNER_PASSWORD --environment production --sensitive
+   vercel env add JWT_SIGNING_KEY --environment production --sensitive   # valor: openssl rand -hex 32
+   vercel env add BASE_URL --environment production                      # https://<tu-proyecto>.vercel.app
+   ```
 
    | Variable | Valor |
    |---|---|
-   | `GARMIN_PERSONAL_API_KEY` | tu key de Garmin |
    | `BASE_URL` | `https://<tu-proyecto>.vercel.app` |
-   | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | los de la OAuth App |
-   | `ALLOWED_GITHUB_USERS` | tu login de GitHub (separa varios con comas) |
-   | `JWT_SIGNING_KEY` | `openssl rand -hex 32` |
+   | `OWNER_PASSWORD` | contraseña larga (mínimo 12 caracteres); es la que pondrás al conectar |
+   | `JWT_SIGNING_KEY` | `openssl rand -hex 32`; cifra todo lo que se guarda en Redis |
    | `REDIS_URL` | lo define Upstash |
+   | `GARMIN_PERSONAL_API_KEY` | *opcional*: si no la pones, la introduces en la página de login |
+   | `ALLOWED_REDIRECT_HOSTS` | *opcional*: por defecto `claude.ai,claude.com,localhost,127.0.0.1` |
 
-5. **Desplegar** y, en claude.ai, ir a **Settings → Connectors → Add custom connector** con la URL
-   `https://<tu-proyecto>.vercel.app/mcp`. Claude te mandará al login de GitHub.
-   El conector queda disponible también en la app móvil.
+4. **Desplegar** y, en claude.ai, ir a **Settings → Connectors → Add custom connector** con la URL
+   `https://<tu-proyecto>.vercel.app/mcp`.
+   Se abrirá la página de login: pon la contraseña y pega la key de Garmin.
+   El conector queda disponible en claude.ai, en Claude Desktop y en la app móvil.
 
-Para probar el modo HTTP en local sin OAuth: `uv run garmin-mcp --http --no-auth` (solo en 127.0.0.1).
-Con OAuth, en cualquier host con un proceso persistente (Fly.io, Railway, un VPS…): `uv run garmin-mcp --http --host 0.0.0.0`.
-Allí Redis es opcional.
+Para probar el modo HTTP en local sin login: `uv run garmin-mcp --http --no-auth` (solo en 127.0.0.1).
+En un host con proceso persistente (Fly.io, Railway, un VPS…): `uv run garmin-mcp --http --host 0.0.0.0`,
+con las mismas variables. Allí Redis es opcional, pero sin él las sesiones se pierden al reiniciar.
 
 ## Tools
 
@@ -104,28 +106,40 @@ Los rangos largos se dividen automáticamente en varias peticiones. Las series l
 Ejemplos: *«¿Cómo dormí esta semana y cómo va mi HRV?»*, *«Resume mis últimas 5 carreras»*,
 *«Compara mi Body Battery de este mes con el anterior»*.
 
-## Seguridad del token de lectura
+## Seguridad
 
-Hay dos secretos de Garmin:
+### Acceso al servidor
+- **Login propio.** Claude se conecta con OAuth estándar (registro dinámico + código de autorización con PKCE),
+  y la autorización la da la página `/login` tras comprobar `OWNER_PASSWORD`.
+- **Solo vuelve a Claude.** Un cliente OAuth solo puede registrarse si redirige a claude.ai, claude.com o localhost.
+  Así, un cliente creado por un atacante no puede recibir el código aunque consiga que entres en su enlace.
+- **Límite de intentos.** Tras 5 contraseñas incorrectas desde una IP, o 20 en total, el login se bloquea 15 minutos.
+- **Tokens propios.** Son aleatorios y se guardan por su hash. El de acceso dura 1 h y el de refresco 30 días.
+  El de refresco rota en cada uso y no se puede reutilizar.
+- **Página endurecida:** CSP estricta, no se puede incrustar en otra web (anti-clickjacking) y sin caché.
+
+### La key y el token de Garmin
 
 | Secreto | Vida | Dónde vive |
 |---|---|---|
-| **Personal API key** | 30 días–1 año | Solo en la variable `GARMIN_PERSONAL_API_KEY` (Vercel: *Sensitive*, solo Production). Nunca en el repo, en Redis ni en logs. |
-| **Access token** (JWT) | 24 h, sin refresh | En memoria de cada instancia. En remoto, además en Redis **cifrado** (Fernet con una clave derivada de `JWT_SIGNING_KEY` por HKDF) y con TTL igual a su caducidad. |
+| **Personal API key** | 30 días–1 año | En Redis **cifrada** si la pegaste en el login, o en la variable `GARMIN_PERSONAL_API_KEY` (*Sensitive*, solo Production). Nunca en el repo ni en logs. |
+| **Access token** (JWT) | 24 h, sin refresh | En memoria de cada instancia y en Redis **cifrado**, con TTL igual a su caducidad. |
 
-- La key solo se envía a `https://personal.connectapi.garmin.com`, que está fijado en el código y no se puede cambiar por variable de entorno.
+- **Cifrado.** Todo lo que se guarda en Redis (key, token, sesiones de Claude) se cifra con Fernet, con una clave derivada de `JWT_SIGNING_KEY`.
+- **Validación previa.** Antes de guardar una key nueva se comprueba con Garmin. Si Garmin la rechaza, no se guarda.
+- **Cambio de key.** Al cambiar la key, el token anterior deja de usarse automáticamente.
+- **Destino único.** La key solo se envía a `https://personal.connectapi.garmin.com`, fijado en el código.
   Las redirecciones están desactivadas para que el token no salga hacia otro host.
-- El nombre de la entrada en Redis es un HMAC de la key: no la revela y, si rotas la key, no se reutiliza el token antiguo.
-- Si Redis falla o no puede descifrar (por ejemplo, al rotar `JWT_SIGNING_KEY`), se trata como caché vacía y se pide un token nuevo.
-- Ninguna tool devuelve la key ni el token. `garmin_api_get` no puede llamar al endpoint del token.
-  Los logs de `httpx` están silenciados y los errores de Garmin al pedir el token no se reenvían.
-- El servidor solo expone tools de consulta.
-- En remoto, el estado OAuth se guarda cifrado y a GitHub solo se le pide el scope `read:user`.
-- Según los términos de Garmin, la Personal API es para uso personal: no compartas el servidor con otras personas.
+- **Fallos de Redis.** Si Redis falla o no puede descifrar, se trata como dato ausente: se pide un token nuevo, o Claude vuelve a conectarse.
+- **Nada sale por las tools.** Ninguna tool devuelve la key ni el token, y `garmin_api_get` no puede llamar al endpoint del token.
+- **Logs.** Los logs de `httpx` están silenciados y los errores de Garmin al canjear la key no se reenvían.
+- **Uso personal.** Según los términos de Garmin, la Personal API es para uso personal: cada persona debe desplegar su propia copia.
 
 **Rotar la key:**
 1. Crea una nueva en Garmin.
-2. Actualiza `GARMIN_PERSONAL_API_KEY` y redespliega.
+2. Reconecta el conector en Claude y pégala en la página de login.
 3. **Borra la antigua en Garmin**: borrarla invalida al momento los tokens que se emitieron con ella.
 
-**Si sospechas una fuga:** borra la key en Garmin, que es lo único que corta el acceso inmediatamente. Después rota `JWT_SIGNING_KEY` y `GITHUB_CLIENT_SECRET`.
+**Si sospechas una fuga:**
+1. Borra la key en Garmin: es lo único que corta el acceso a tus datos al momento.
+2. Cambia `OWNER_PASSWORD` y `JWT_SIGNING_KEY` y redespliega. Al cambiar `JWT_SIGNING_KEY`, todas las sesiones quedan anuladas.

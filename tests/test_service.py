@@ -3,15 +3,18 @@ import time
 import httpx
 import pytest
 
+from key_value.aio.stores.memory import MemoryStore
+from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+
 from garmin_mcp.garmin import (
     TOKEN_PATH,
     AccessToken,
     GarminError,
     GarminService,
-    RedisTokenCache,
+    StoreTokenCache,
     TwoLevelTokenCache,
 )
-from garmin_mcp.secretbox import SecretBox
+from garmin_mcp.store import GarminKeySource
 
 from .conftest import fake_jwt, token_calls
 
@@ -95,58 +98,65 @@ async def test_400_mentions_range(service, mocked):
 def test_repr_hides_secrets():
     assert "test-key" not in repr(GarminService("test-key"))
     assert "abc" not in repr(AccessToken("abc.def.ghi", 1.0))
-    assert SECRET not in repr(SecretBox(SECRET))
+    assert "test-key" not in repr(GarminKeySource(None, "test-key"))
 
 
-class FakeRedis:
-    def __init__(self):
-        self.store, self.ttl = {}, {}
-
-    async def get(self, k):
-        return self.store.get(k)
-
-    async def set(self, k, v, ex=None):
-        self.store[k], self.ttl[k] = v, ex
-
-    async def delete(self, k):
-        self.store.pop(k, None)
-
-
-async def test_redis_cache_is_encrypted_and_shared(mocked):
-    redis = FakeRedis()
-    jwt = fake_jwt()
-    mocked.post(TOKEN_PATH).respond(text=jwt)
+async def test_shared_cache_is_reused_across_instances(mocked):
+    shared = MemoryStore()
+    mocked.post(TOKEN_PATH).respond(text=fake_jwt())
     mocked.get(PATH).respond(json={})
 
     def instance():
-        return GarminService("test-key", cache=TwoLevelTokenCache(RedisTokenCache(redis, SecretBox(SECRET), "test-key")))
+        return GarminService("test-key", cache=TwoLevelTokenCache(StoreTokenCache(shared)))
 
     await instance().get(PATH)
     await instance().get(PATH)  # a second "serverless instance" reuses the shared token
     assert len(token_calls(mocked)) == 1
 
-    (name, blob), = redis.store.items()
-    assert "test-key" not in name and jwt.encode() not in blob
-    assert 23 * 3600 < next(iter(redis.ttl.values())) <= 24 * 3600
 
-    other = RedisTokenCache(redis, SecretBox("o" * 32), "test-key")
-    assert await other.load() is None  # different secret: unreadable, treated as a miss
+async def test_encrypted_store_hides_token_and_wrong_secret_is_a_miss(mocked):
+    raw = MemoryStore()
+    jwt = fake_jwt()
+    mocked.post(TOKEN_PATH).respond(text=jwt)
+    mocked.get(PATH).respond(json={})
+    encrypted = FernetEncryptionWrapper(raw, source_material=SECRET, salt="s")
+    await GarminService("test-key", cache=StoreTokenCache(encrypted)).get(PATH)
+
+    stored = await raw.get("current", collection=StoreTokenCache.COLLECTION)
+    assert stored and jwt not in repr(stored)
+
+    other = FernetEncryptionWrapper(raw, source_material="o" * 32, salt="s", raise_on_decryption_error=False)
+    assert await StoreTokenCache(other).load() is None
 
 
-async def test_redis_outage_falls_back_to_exchange(mocked):
-    class Broken(FakeRedis):
-        async def get(self, k):
+async def test_key_change_invalidates_cached_token(mocked):
+    store = MemoryStore()
+    keys = GarminKeySource(store, None)
+    await keys.set("key-one")
+    mocked.post(TOKEN_PATH).respond(text=fake_jwt())
+    mocked.get(PATH).respond(json={})
+    svc = GarminService(keys, cache=StoreTokenCache(store))
+    await svc.get(PATH)
+    await keys.set("key-two")
+    await svc.get(PATH)
+    calls = token_calls(mocked)
+    assert [c.request.headers["Authorization"] for c in calls] == ["ApiKey key-one", "ApiKey key-two"]
+
+
+async def test_store_outage_falls_back_to_exchange(mocked):
+    class Broken(MemoryStore):
+        async def get(self, *a, **k):
             raise ConnectionError
 
-        async def set(self, k, v, ex=None):
+        async def put(self, *a, **k):
             raise ConnectionError
 
     mocked.post(TOKEN_PATH).respond(text=fake_jwt())
     mocked.get(PATH).respond(json={"ok": 1})
-    svc = GarminService("test-key", cache=RedisTokenCache(Broken(), SecretBox(SECRET), "test-key"))
+    svc = GarminService("test-key", cache=StoreTokenCache(Broken()))
     assert await svc.get(PATH) == {"ok": 1}
 
 
-def test_short_secret_rejected():
-    with pytest.raises(ValueError):
-        SecretBox("short")
+async def test_missing_key_has_actionable_message(mocked):
+    with pytest.raises(GarminError, match="login page"):
+        await GarminService(GarminKeySource(MemoryStore(), None)).get(PATH)
