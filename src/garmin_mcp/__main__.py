@@ -1,4 +1,4 @@
-"""Entry point: `garmin-mcp` (stdio, local) or `garmin-mcp --http` (remote)."""
+"""Entry point: `garmin-mcp` (stdio, local), `garmin-mcp --http` (remote) or `garmin-mcp login`."""
 
 from __future__ import annotations
 
@@ -6,12 +6,17 @@ import argparse
 import logging
 import sys
 
-from .config import ConfigError, load_settings
+from .config import ConfigError, load_settings, session_file
+from .login import run_login
 from .server import build_server
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="garmin-mcp", description="Garmin Connect MCP server")
+    parser.add_argument("command", nargs="?", choices=["serve", "login"], default="serve")
+    parser.add_argument(
+        "--remote", action="store_true", help="With login: print the session for a remote server instead of saving it"
+    )
     parser.add_argument("--http", action="store_true", help="Serve streamable HTTP instead of stdio")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
@@ -21,6 +26,10 @@ def main(argv: list[str] | None = None) -> None:
         help="HTTP without login (only for local testing on 127.0.0.1)",
     )
     args = parser.parse_args(argv)
+
+    if args.command == "login":
+        run_login(session_file(), remote=args.remote)
+        return
 
     # stdout is the MCP channel in stdio mode: log to stderr only.
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)

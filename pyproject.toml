@@ -18,6 +18,11 @@ dependencies = [
 [project.scripts]
 garmin-mcp = "garmin_mcp:main"
 
+[project.optional-dependencies]
+login = [
+    "garminconnect>=0.3.22",
+]
+
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"

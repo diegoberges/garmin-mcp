@@ -18,12 +18,13 @@ def mcp(service):
     return build_server(load_settings(), service=service)
 
 
-async def test_lists_all_tools_as_read_only(mcp):
+async def test_only_the_gym_logging_tools_can_write(mcp):
     async with Client(mcp) as client:
         tools = await client.list_tools()
     names = {t.name for t in tools}
     assert {"get_daily_summary", "get_sleep", "list_activities", "get_activity", "garmin_api_get"} <= names
-    assert all(t.annotations and t.annotations.read_only_hint for t in tools)
+    writers = {t.name for t in tools if not (t.annotations and t.annotations.read_only_hint)}
+    assert writers == {"log_gym_session", "set_gym_sets"}
 
 
 async def test_steps_long_range_is_chunked_and_merged(mcp, mocked):

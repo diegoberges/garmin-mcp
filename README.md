@@ -2,9 +2,10 @@
 
 Servidor MCP para consultar tus datos de Garmin Connect desde Claude (web, móvil, Desktop y Claude Code), ChatGPT y Codex.
 Habla directamente con la **Personal API oficial de Garmin** (octubre 2026) por HTTPS, sin SDK de Garmin
-ni librerías no oficiales. Es solo lectura y solo accede a tus propios datos.
+ni librerías no oficiales. Solo accede a tus propios datos.
 
-> Fase 1: solo conexión y lectura. Guardar entrenamientos será una fase posterior.
+También puede **grabar sesiones de gimnasio** (opcional). La API oficial es de solo lectura, así que esa parte usa la
+API no oficial de Garmin Connect: ver [Grabar sesiones de gimnasio](#4-grabar-sesiones-de-gimnasio-opcional).
 
 ## 1. Crear la Personal API Key
 
@@ -91,6 +92,26 @@ Para probar el modo HTTP en local sin login: `uv run garmin-mcp --http --no-auth
 En un host con proceso persistente (Fly.io, Railway, un VPS…): `uv run garmin-mcp --http --host 0.0.0.0`,
 con las mismas variables. Allí Redis es opcional, pero sin él las sesiones se pierden al reiniciar.
 
+## 4. Grabar sesiones de gimnasio (opcional)
+
+Usa la API privada de la app Garmin Connect, porque la oficial no permite escribir. Garmin no la documenta ni la
+soporta: puede dejar de funcionar sin aviso y su uso puede ir contra sus términos.
+
+Inicia sesión **una vez, en tu ordenador**. La contraseña solo se envía a Garmin y no se guarda:
+
+```bash
+uv run --extra login garmin-mcp login                    # uso local
+uv run --extra login garmin-mcp login --remote | pbcopy  # servidor remoto: copia la sesión
+```
+
+Para el servidor remoto, reconecta el conector y pega la sesión en el campo *Garmin Connect session* de la página de login.
+Haz un login distinto para cada servidor: si comparten sesión, se invalidan entre sí.
+
+La sesión se renueva sola al usarla. Caduca tras unos 30 días sin grabar ni consultar series; entonces repite el login.
+
+Ejemplo: *«Apunta el gimnasio de hoy a las 18:30, 1 hora: press banca 3x8 con 60 kg y sentadilla 4x6 con 80»*.
+Si el reloj ya grabó la actividad, las series se añaden a esa en vez de crear otra.
+
 ## Tools
 
 | Tool | Qué devuelve |
@@ -104,6 +125,9 @@ con las mismas variables. Allí Redis es opcional, pero sin él las sesiones se 
 | `get_spo2` / `get_hydration` / `get_food_logs` | SpO2, hidratación, nutrición |
 | `get_vo2max` / `get_fitness_age` / `get_weight` | Métricas de forma física y peso |
 | `list_activities` / `get_activity` / `get_activity_types` | Actividades y su detalle |
+| `search_exercises` / `get_gym_sets` | Nombres de ejercicios de Garmin y series de una actividad de fuerza |
+| `log_gym_session` | **Escribe:** crea una actividad de fuerza con sus series |
+| `set_gym_sets` | **Escribe:** pone las series en una actividad existente; no pisa las que haya sin permiso |
 | `garmin_api_get` | GET genérico a cualquier otro endpoint de solo lectura de la Personal API |
 
 Las fechas aceptan `YYYY-MM-DD`, `today`/`hoy`, `yesterday`/`ayer` o `-N` (hace N días).
@@ -131,6 +155,7 @@ Ejemplos: *«¿Cómo dormí esta semana y cómo va mi HRV?»*, *«Resume mis úl
 | Secreto | Vida | Dónde vive |
 |---|---|---|
 | **Personal API key** | 30 días–1 año | En Redis **cifrada** si la pegaste en el login, o en la variable `GARMIN_PERSONAL_API_KEY` (*Sensitive*, solo Production). Nunca en el repo ni en logs. |
+| **Sesión de Garmin Connect** (opcional) | ~30 días, se renueva al usarla | En local, en `~/.config/garmin-mcp/session.json` (solo legible por ti). En remoto, en Redis **cifrada**. Da acceso a **toda tu cuenta**, no solo a leer. |
 | **Access token** (JWT) | 24 h, sin refresh | En memoria de cada instancia y en Redis **cifrado**, con TTL igual a su caducidad. |
 
 - **Cifrado.** Todo lo que se guarda en Redis (key, token, sesiones de Claude) se cifra con Fernet, con una clave derivada de `JWT_SIGNING_KEY`.
@@ -139,7 +164,7 @@ Ejemplos: *«¿Cómo dormí esta semana y cómo va mi HRV?»*, *«Resume mis úl
 - **Destino único.** La key solo se envía a `https://personal.connectapi.garmin.com`, fijado en el código.
   Las redirecciones están desactivadas para que el token no salga hacia otro host.
 - **Fallos de Redis.** Si Redis falla o no puede descifrar, se trata como dato ausente: se pide un token nuevo, o Claude vuelve a conectarse.
-- **Nada sale por las tools.** Ninguna tool devuelve la key ni el token, y `garmin_api_get` no puede llamar al endpoint del token.
+- **Nada sale por las tools.** Ninguna tool devuelve la key, el token ni la sesión, y `garmin_api_get` no puede llamar al endpoint del token.
 - **Logs.** Los logs de `httpx` están silenciados y los errores de Garmin al canjear la key no se reenvían.
 - **Uso personal.** Según los términos de Garmin, la Personal API es para uso personal: cada persona debe desplegar su propia copia.
 
@@ -149,5 +174,6 @@ Ejemplos: *«¿Cómo dormí esta semana y cómo va mi HRV?»*, *«Resume mis úl
 3. **Borra la antigua en Garmin**: borrarla invalida al momento los tokens que se emitieron con ella.
 
 **Si sospechas una fuga:**
-1. Borra la key en Garmin: es lo único que corta el acceso a tus datos al momento.
+1. Borra la key en Garmin: corta al momento el acceso por la API oficial. Si configuraste el gimnasio, cambia también
+   tu contraseña de Garmin.
 2. Cambia `OWNER_PASSWORD` y `JWT_SIGNING_KEY` y redespliega. Al cambiar `JWT_SIGNING_KEY`, todas las sesiones quedan anuladas.

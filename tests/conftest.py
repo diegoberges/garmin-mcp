@@ -20,7 +20,8 @@ def fake_jwt(exp: float | None = None) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_env(monkeypatch):
+def _isolate_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
     for name in (
         "BASE_URL",
         "OWNER_PASSWORD",

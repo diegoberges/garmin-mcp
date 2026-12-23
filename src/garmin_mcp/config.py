@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 DEFAULT_TIMEZONE = "Europe/Madrid"
 MIN_OWNER_PASSWORD = 12
 MIN_SIGNING_KEY = 32
 DEFAULT_REDIRECT_HOSTS = ("claude.ai", "claude.com", "chatgpt.com", "localhost", "127.0.0.1")
+
+
+def session_file() -> Path:
+    """Where `garmin-mcp login` leaves the Garmin Connect session in local mode."""
+    return Path.home() / ".config" / "garmin-mcp" / "session.json"
 
 
 class ConfigError(RuntimeError):

@@ -11,6 +11,7 @@ from key_value.aio.stores.memory import MemoryStore
 
 from garmin_mcp.asgi import LazyLifespan
 from garmin_mcp.config import ConfigError, load_settings
+from garmin_mcp.connect import Session
 from garmin_mcp.garmin import TOKEN_PATH
 from garmin_mcp.owner_auth import MAX_FAILS_PER_IP
 from garmin_mcp.server import build_server
@@ -243,3 +244,25 @@ async def test_client_name_is_escaped(client):
     page = await client.get("/login", params={"txn": txn})
     assert "<script>" not in page.text and "&lt;script&gt;" in page.text
     assert "default-src 'none'" in page.headers["content-security-policy"]
+
+
+async def test_gym_session_is_checked_and_stored_from_the_login_page(client, mocked):
+    mocked.post(TOKEN_PATH).respond(text=fake_jwt())
+    profile = mocked.get("https://connectapi.garmin.com/userprofile-service/socialProfile")
+    session = Session(fake_jwt(), "refresh", "CLIENT").to_json()
+
+    async def login(txn, text):
+        return await client.post(
+            "/login", data={"txn": txn, "password": PASSWORD, "garmin_key": "k", "garmin_session": text}
+        )
+
+    _, _, txn = await start_login(client)
+    assert (await login(txn, "not json")).status_code == 400
+    profile.respond(403)
+    assert (await login(txn, session)).status_code == 400
+    profile.respond(json={})
+    assert (await login(txn, session)).status_code == 303
+
+    _, _, txn2 = await start_login(client)
+    page = await client.get("/login", params={"txn": txn2})
+    assert "Gym logging is already set up" in page.text and "refresh" not in page.text

@@ -6,7 +6,9 @@ the authorization step shows our own page where the owner:
 
 - types OWNER_PASSWORD (set at deploy time), and
 - optionally pastes the Garmin Personal API key, which is validated against
-  Garmin and stored encrypted, so it can be rotated without redeploying.
+  Garmin and stored encrypted, so it can be rotated without redeploying, and
+- optionally pastes a Garmin Connect session (`garmin-mcp login --remote`), which
+  is what allows logging gym sessions.
 
 Security properties:
 - Clients may only redirect to allowed hosts (claude.ai, claude.com, chatgpt.com, localhost):
@@ -45,12 +47,13 @@ from starlette.routing import Route
 
 from fastmcp.server.auth.auth import AccessToken, ClientRegistrationOptions, OAuthProvider, RevocationOptions
 
+from .connect import ConnectClient, Session
 from .garmin import GarminError
 from .store import GarminKeySource
 
 _LOGGER = logging.getLogger(__name__)
 
-SCOPE = "garmin:read"
+SCOPE = "garmin"
 PENDING_TTL = 10 * 60
 CODE_TTL = 5 * 60
 ACCESS_TTL = 60 * 60
@@ -59,6 +62,7 @@ FAIL_WINDOW = 15 * 60
 MAX_FAILS_PER_IP = 5
 MAX_FAILS_GLOBAL = 20
 MAX_GARMIN_KEY_LENGTH = 2048
+MAX_SESSION_LENGTH = 16384
 
 C_CLIENTS, C_PENDING, C_CODES, C_ACCESS, C_REFRESH, C_FAILS = (
     "oauth-clients",
@@ -83,6 +87,7 @@ class OwnerAuthProvider(OAuthProvider):
         store: AsyncKeyValue,
         key_source: GarminKeySource,
         validate_garmin_key: Callable[[str], Awaitable[Any]],
+        connect: ConnectClient,
         allowed_redirect_hosts: tuple[str, ...],
         trust_forwarded_for: bool = False,
         clock: Callable[[], float] = time.time,
@@ -96,6 +101,7 @@ class OwnerAuthProvider(OAuthProvider):
         self._store = store
         self._keys = key_source
         self._validate_garmin_key = validate_garmin_key
+        self._connect = connect
         self._allowed_hosts = {h.lower() for h in allowed_redirect_hosts}
         self._trust_forwarded_for = trust_forwarded_for
         self._clock = clock
@@ -186,6 +192,16 @@ class OwnerAuthProvider(OAuthProvider):
         elif not await self._keys.get():
             return await self._form(txn, pending, "Paste your Garmin Personal API key to finish.", 400)
 
+        session = str(form.get("garmin_session", "")).strip()
+        if len(session) > MAX_SESSION_LENGTH:
+            return await self._form(txn, pending, "That Garmin session is too long.", 400)
+        if session:
+            try:
+                await self._connect.set_session(Session.from_json(session))
+            except GarminError as exc:
+                return await self._form(txn, pending, f"The gym session login was not saved: {exc}", 400)
+            _LOGGER.info("Garmin Connect session updated from the login page")
+
         await self._store.delete(_hash(txn), collection=C_PENDING)
         params = AuthorizationParams.model_validate(pending["params"])
         code = secrets.token_urlsafe(32)
@@ -221,11 +237,16 @@ class OwnerAuthProvider(OAuthProvider):
             if has_key
             else "Required the first time. Create it at connect.garmin.com → Settings → Personal API Key."
         )
+        session_hint = (
+            "Gym logging is already set up. Leave this empty to keep it."
+            if await self._connect.configured()
+            else "Only needed to log gym sessions. Get it with: garmin-mcp login --remote"
+        )
         e = html.escape
         body = f"""
 <h1>Garmin MCP</h1>
-<p><b>{e(pending.get("client_name") or "An MCP client")}</b> wants read access to your Garmin data
-and will return to <b>{e(redirect.hostname or "")}</b>.</p>
+<p><b>{e(pending.get("client_name") or "An MCP client")}</b> wants to read your Garmin data and log gym
+sessions, and will return to <b>{e(redirect.hostname or "")}</b>.</p>
 {f'<p class="err" role="alert">{e(error)}</p>' if error else ""}
 <form method="post" action="/login" autocomplete="off">
   <input type="hidden" name="txn" value="{e(txn)}">
@@ -235,6 +256,10 @@ and will return to <b>{e(redirect.hostname or "")}</b>.</p>
     <input type="password" name="garmin_key" {"" if has_key else "required"} autocomplete="off"
       spellcheck="false" maxlength="{MAX_GARMIN_KEY_LENGTH}"></label>
   <small>{e(key_hint)}</small>
+  <label>Garmin Connect session (optional)
+    <input type="password" name="garmin_session" autocomplete="off" spellcheck="false"
+      maxlength="{MAX_SESSION_LENGTH}"></label>
+  <small>{e(session_hint)}</small>
   <button type="submit">Allow</button>
 </form>"""
         origin = f"{redirect.scheme}://{redirect.netloc}"
