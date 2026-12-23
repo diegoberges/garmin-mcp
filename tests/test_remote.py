@@ -20,6 +20,7 @@ from .conftest import fake_jwt, token_calls
 BASE_URL = "https://garmin.example.com"
 PASSWORD = "correct horse battery"
 REDIRECT = "https://claude.ai/api/mcp/auth_callback"
+CHATGPT_REDIRECT = "https://chatgpt.com/connector/oauth/abc123"
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 
 
@@ -90,8 +91,8 @@ async def register(client, redirect=REDIRECT, name="Claude"):
     )
 
 
-async def start_login(client, name="Claude"):
-    reg = await register(client, name=name)
+async def start_login(client, name="Claude", redirect=REDIRECT):
+    reg = await register(client, redirect, name)
     assert reg.status_code == 201, reg.text
     client_id = reg.json()["client_id"]
     verifier, challenge = pkce()
@@ -100,7 +101,7 @@ async def start_login(client, name="Claude"):
         params={
             "response_type": "code",
             "client_id": client_id,
-            "redirect_uri": REDIRECT,
+            "redirect_uri": redirect,
             "code_challenge": challenge,
             "code_challenge_method": "S256",
             "state": "st4te",
@@ -117,7 +118,7 @@ async def submit(client, txn, password=PASSWORD, garmin_key=""):
     return await client.post("/login", data={"txn": txn, "password": password, "garmin_key": garmin_key})
 
 
-async def exchange(client, client_id, verifier, code):
+async def exchange(client, client_id, verifier, code, redirect=REDIRECT):
     return await client.post(
         "/token",
         data={
@@ -125,7 +126,7 @@ async def exchange(client, client_id, verifier, code):
             "code": code,
             "client_id": client_id,
             "code_verifier": verifier,
-            "redirect_uri": REDIRECT,
+            "redirect_uri": redirect,
         },
     )
 
@@ -149,17 +150,18 @@ async def list_tools(client, token):
 
 
 # -- the full flow ---------------------------------------------------------------
-async def test_full_flow_login_key_token_refresh(client, mocked):
+@pytest.mark.parametrize("redirect", [REDIRECT, CHATGPT_REDIRECT])
+async def test_full_flow_login_key_token_refresh(client, mocked, redirect):
     unauth = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=MCP_HEADERS)
     assert unauth.status_code == 401
     assert "resource_metadata" in unauth.headers.get("www-authenticate", "")
 
-    client_id, verifier, txn = await start_login(client)
+    client_id, verifier, txn = await start_login(client, redirect=redirect)
 
     page = await client.get("/login", params={"txn": txn})
-    assert page.status_code == 200 and "claude.ai" in page.text and "(required)" in page.text
+    assert page.status_code == 200 and urlparse(redirect).hostname in page.text and "(required)" in page.text
     csp = page.headers["content-security-policy"]
-    assert "frame-ancestors 'none'" in csp and "https://claude.ai" in csp
+    assert "frame-ancestors 'none'" in csp and f"https://{urlparse(redirect).hostname}" in csp
 
     assert (await submit(client, txn, password="wrong password!")).status_code == 401
     # No key stored and none submitted: the login cannot finish.
@@ -169,7 +171,7 @@ async def test_full_flow_login_key_token_refresh(client, mocked):
     done = await submit(client, txn, garmin_key="the-garmin-key")
     assert done.status_code == 303
     target = urlparse(done.headers["location"])
-    assert f"{target.scheme}://{target.netloc}{target.path}" == REDIRECT
+    assert f"{target.scheme}://{target.netloc}{target.path}" == redirect
     query = parse_qs(target.query)
     assert query["state"] == ["st4te"]
     code = query["code"][0]
@@ -177,10 +179,10 @@ async def test_full_flow_login_key_token_refresh(client, mocked):
 
     assert (await submit(client, txn)).status_code == 400  # the login link is single-use
 
-    assert_grant_refused(await exchange(client, client_id, "w" * 50, code))  # PKCE enforced
-    tokens = (await exchange(client, client_id, verifier, code)).json()
+    assert_grant_refused(await exchange(client, client_id, "w" * 50, code, redirect))  # PKCE enforced
+    tokens = (await exchange(client, client_id, verifier, code, redirect)).json()
     assert tokens["token_type"].lower() == "bearer"
-    assert_grant_refused(await exchange(client, client_id, verifier, code))  # code is single-use
+    assert_grant_refused(await exchange(client, client_id, verifier, code, redirect))  # code is single-use
 
     ok = await list_tools(client, tokens["access_token"])
     assert ok.status_code == 200 and "get_daily_summary" in ok.text
@@ -222,7 +224,8 @@ async def test_password_attempts_are_rate_limited(client):
 
 
 @pytest.mark.parametrize(
-    "redirect", ["https://evil.example.com/cb", "http://claude.ai/cb", "https://claude.ai.evil.com/cb"]
+    "redirect", ["https://evil.example.com/cb", "http://claude.ai/cb", "https://claude.ai.evil.com/cb",
+                 "https://chatgpt.com.evil.com/cb"]
 )
 async def test_untrusted_redirects_cannot_register(client, redirect):
     resp = await register(client, redirect)

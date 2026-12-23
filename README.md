@@ -1,6 +1,6 @@
 # garmin-mcp
 
-Servidor MCP para consultar tus datos de Garmin Connect desde Claude (claude.ai web/móvil, Claude Desktop y Claude Code).
+Servidor MCP para consultar tus datos de Garmin Connect desde Claude (web, móvil, Desktop y Claude Code), ChatGPT y Codex.
 Habla directamente con la **Personal API oficial de Garmin** (octubre 2026) por HTTPS, sin SDK de Garmin
 ni librerías no oficiales. Es solo lectura y solo accede a tus propios datos.
 
@@ -30,6 +30,12 @@ uv run pytest            # tests con respuestas mockeadas
 claude mcp add garmin -e GARMIN_PERSONAL_API_KEY=<tu-key> -- uv run --directory /ruta/a/garmin-mcp garmin-mcp
 ```
 
+**Codex:**
+
+```bash
+codex mcp add garmin --env GARMIN_PERSONAL_API_KEY=<tu-key> -- uv run --directory /ruta/a/garmin-mcp garmin-mcp
+```
+
 **Claude Desktop** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
 
 ```json
@@ -48,10 +54,10 @@ En local, el access token solo vive en memoria: no se escribe a disco y se pide 
 
 Para inspeccionar el servidor: `npx @modelcontextprotocol/inspector uv run garmin-mcp`.
 
-## 3. Despliegue remoto (claude.ai web, escritorio y móvil)
+## 3. Despliegue remoto (Claude y ChatGPT)
 
-claude.ai necesita una URL pública. El endpoint `/mcp` está protegido por un **login propio del servidor**:
-al conectar el conector, Claude abre una página donde pones tu **contraseña de dueño** y, la primera vez,
+Claude y ChatGPT necesitan una URL pública. El endpoint `/mcp` está protegido por un **login propio del servidor**:
+al conectar el conector, se abre una página donde pones tu **contraseña de dueño** y, la primera vez,
 tu **key de Garmin**. No hace falta cuenta de GitHub ni de ningún otro proveedor.
 
 1. **Proyecto en Vercel** a partir de este repo. Vercel lo detecta como Python por `pyproject.toml`, y el entrypoint
@@ -73,12 +79,13 @@ tu **key de Garmin**. No hace falta cuenta de GitHub ni de ningún otro proveedo
    | `JWT_SIGNING_KEY` | `openssl rand -hex 32`; cifra todo lo que se guarda en Redis |
    | `REDIS_URL` | lo define Upstash |
    | `GARMIN_PERSONAL_API_KEY` | *opcional*: si no la pones, la introduces en la página de login |
-   | `ALLOWED_REDIRECT_HOSTS` | *opcional*: por defecto `claude.ai,claude.com,localhost,127.0.0.1` |
+   | `ALLOWED_REDIRECT_HOSTS` | *opcional*: por defecto `claude.ai,claude.com,chatgpt.com,localhost,127.0.0.1` |
 
 4. **Desplegar** y, en claude.ai, ir a **Settings → Connectors → Add custom connector** con la URL
    `https://<tu-proyecto>.vercel.app/mcp`.
    Se abrirá la página de login: pon la contraseña y pega la key de Garmin.
    El conector queda disponible en claude.ai, en Claude Desktop y en la app móvil.
+   En **ChatGPT**, crea un conector MCP personalizado (modo desarrollador) con la misma URL y autenticación OAuth.
 
 Para probar el modo HTTP en local sin login: `uv run garmin-mcp --http --no-auth` (solo en 127.0.0.1).
 En un host con proceso persistente (Fly.io, Railway, un VPS…): `uv run garmin-mcp --http --host 0.0.0.0`,
@@ -111,7 +118,7 @@ Ejemplos: *«¿Cómo dormí esta semana y cómo va mi HRV?»*, *«Resume mis úl
 ### Acceso al servidor
 - **Login propio.** Claude se conecta con OAuth estándar (registro dinámico + código de autorización con PKCE),
   y la autorización la da la página `/login` tras comprobar `OWNER_PASSWORD`.
-- **Solo vuelve a Claude.** Un cliente OAuth solo puede registrarse si redirige a claude.ai, claude.com o localhost.
+- **Solo vuelve a Claude o ChatGPT.** Un cliente OAuth solo puede registrarse si redirige a claude.ai, claude.com, chatgpt.com o localhost.
   Así, un cliente creado por un atacante no puede recibir el código aunque consiga que entres en su enlace.
 - **Límite de intentos.** Tras 5 contraseñas incorrectas desde una IP, o 20 en total, el login se bloquea 15 minutos.
 - **Tokens propios.** Son aleatorios y se guardan por su hash. El de acceso dura 1 h y el de refresco 30 días.

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 MIN_OWNER_PASSWORD = 12
 MIN_SIGNING_KEY = 32
-DEFAULT_REDIRECT_HOSTS = ("claude.ai", "claude.com", "localhost", "127.0.0.1")
+DEFAULT_REDIRECT_HOSTS = ("claude.ai", "claude.com", "chatgpt.com", "localhost", "127.0.0.1")
 
 
 class ConfigError(RuntimeError):

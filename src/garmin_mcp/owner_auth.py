@@ -1,6 +1,6 @@
 """Built-in single-owner OAuth server.
 
-Claude (web, desktop, mobile) connects through standard MCP OAuth (dynamic client
+Claude and ChatGPT connect through standard MCP OAuth (dynamic client
 registration + authorization code with PKCE). Instead of delegating to GitHub,
 the authorization step shows our own page where the owner:
 
@@ -9,7 +9,7 @@ the authorization step shows our own page where the owner:
   Garmin and stored encrypted, so it can be rotated without redeploying.
 
 Security properties:
-- Clients may only redirect to allowed hosts (claude.ai, claude.com, localhost):
+- Clients may only redirect to allowed hosts (claude.ai, claude.com, chatgpt.com, localhost):
   a client registered by an attacker cannot receive the authorization code.
 - Failed password attempts are rate limited per IP and globally.
 - Codes and tokens are random, single-use (codes, refresh tokens) and stored
@@ -153,14 +153,14 @@ class OwnerAuthProvider(OAuthProvider):
             txn = request.query_params.get("txn", "")
             pending = await self._load_pending(txn)
             if pending is None:
-                return _message_page("This login link expired. Go back to Claude and connect again.", 400)
+                return _message_page("This login link expired. Go back to your AI app and connect again.", 400)
             return await self._form(txn, pending)
 
         form = await request.form()
         txn = str(form.get("txn", ""))
         pending = await self._load_pending(txn)
         if pending is None:
-            return _message_page("This login link expired. Go back to Claude and connect again.", 400)
+            return _message_page("This login link expired. Go back to your AI app and connect again.", 400)
 
         ip = self._client_ip(request)
         if await self._locked(ip):
