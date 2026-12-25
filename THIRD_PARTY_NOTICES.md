@@ -1,6 +1,6 @@
 # Third-party notices
 
-`src/garmin_mcp/exercises.json` is derived from the exercise catalog of
+`src/exercises.json` is derived from the exercise catalog of
 [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) 0.3.22.
 
 MIT License
