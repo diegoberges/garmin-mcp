@@ -26,7 +26,7 @@ Usa la dirección terminada en `/mcp`:
 
 | App | Cómo |
 |---|---|
-| Claude (web, escritorio y móvil) | En los ajustes de conectores, añade un conector personalizado con la dirección |
+| Claude (web, escritorio y móvil) | En [Conectores](https://claude.ai/customize/connectors), **+ Add → Add custom connector**. Pega la dirección y deja el login detectado, OAuth |
 | Claude Code | `claude mcp add --transport http garmin https://…workers.dev/mcp` y luego `/mcp` |
 | ChatGPT | Crea un conector MCP (modo desarrollador) con la dirección y OAuth |
 | Codex | `codex mcp add garmin --url https://…workers.dev/mcp` |
@@ -46,6 +46,30 @@ Si el paso 3 no funciona, inicia sesión desde tu ordenador y pega el resultado 
 ```bash
 uv run scripts/garmin-session.py | pbcopy
 ```
+
+## 3. Primera prueba
+
+Haz las pruebas en este orden, en un chat nuevo de Claude. Activa antes el conector en **+ → Connectors**.
+
+1. **El servidor responde.** Abre en el navegador la dirección sin `/mcp`: debe salir la página «Garmin MCP».
+2. **Key de Garmin.** Pon ahí la contraseña y la key. Debe salir «La key de Garmin está guardada».
+3. **Lectura.** Conecta Claude y pide: *«Con Garmin, dame mi resumen de ayer y mis últimas 3 actividades»*.
+   Compara un par de datos con la app de Garmin.
+4. **Sesión del gimnasio.** Abre otra vez la página, haz el paso 3 y guarda. Debe salir «El gimnasio está activado».
+5. **Escritura.** Pide: *«Apunta en Garmin una sesión llamada PRUEBA, hoy a las 08:00, 10 minutos: press banca con barra,
+   1 serie de 5 con 20 kg»*. Acepta el permiso que pide Claude.
+6. **Comprobar y limpiar.** Mira en Garmin Connect que PRUEBA tiene la serie y el peso, y bórrala allí: este servidor no borra
+   actividades.
+
+| Si pasa esto | Haz esto |
+|---|---|
+| La página dice que `OWNER_PASSWORD` debe tener 12 caracteres | Cámbiala en `.dev.vars` y repite `npm run deploy` |
+| «Garmin rechazó la Personal API key» | Crea otra key y pégala entera |
+| «Garmin no aceptó el ticket» | Caduca enseguida: repite el login y pega la dirección sin esperar |
+| No ves ninguna dirección con `ticket=ST-`, o el ticket falla siempre | Usa `scripts/garmin-session.py`, explicado arriba |
+| Error HTTP 403 al grabar | Garmin puede estar bloqueando a Cloudflare; la lectura no depende de ello |
+| «Did not confirm whether the activity was created» | Mira en Garmin antes de repetir, para no duplicarla |
+| Cualquier otro error | Ejecuta `npx wrangler tail` y repite la acción para ver el registro |
 
 ## Qué se puede pedir
 
