@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "garmin-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  // Without an id, `wrangler deploy` creates the namespace.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "durable_objects": { "bindings": [{ "name": "GARMIN_USER", "class_name": "GarminUser" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GarminUser"] }],
+  "vars": {
+    "TIMEZONE": "Europe/Madrid",
+    "ALLOWED_REDIRECT_HOSTS": "claude.ai,claude.com,chatgpt.com,localhost,127.0.0.1"
+  },
+  "secrets": { "required": ["OWNER_PASSWORD"] },
+  "observability": { "enabled": true }
+}
